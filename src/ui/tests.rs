@@ -314,6 +314,24 @@ fn publish_button_and_auto_publish() {
 }
 
 #[test]
+fn update_button_warns_about_unsaved_edits() {
+    use crate::update::Outcome;
+    let mut h = start();
+    assert!(h.query_by_label("Restart to update").is_none());
+    app(&mut h).update = Some(Outcome::Failed(semver::Version::new(9, 0, 0), "No access.".into()));
+    settle(&mut h);
+    h.get_by_label("Get the update");
+    app(&mut h).update = Some(Outcome::Installed(semver::Version::new(9, 0, 0)));
+    app(&mut h).drafts.config.cycle_start = "2026-01-04".into();
+    settle(&mut h);
+    shot(&mut h, "update");
+    click(&mut h, "Restart to update");
+    assert!(app(&mut h).confirm.is_some());
+    click(&mut h, "Cancel");
+    assert!(app(&mut h).confirm.is_none());
+}
+
+#[test]
 fn first_run_setup_page() {
     let mut h = start();
     let a = app(&mut h);

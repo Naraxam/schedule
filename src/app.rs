@@ -11,10 +11,13 @@ use crate::bridge::{Bridge, Hello, parse_url};
 use crate::model::*;
 use crate::settings::{Link, Settings};
 use crate::sheets::{Error, Result, Sheets};
-use crate::{demo, publish, store, ui};
+use crate::{demo, publish, store, ui, update};
 
 /// Wait this long after the last edit before publishing automatically.
 const AUTO_PUBLISH_DELAY: Duration = Duration::from_secs(10);
+
+/// How often to look for a new version while the app stays open.
+const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -37,6 +40,7 @@ pub enum Event {
     Saved(Change, Result<()>),
     Published(u64, Result<()>),
     Connected(Box<Result<Connected>>),
+    Update(update::Outcome),
 }
 
 pub struct Connected {
@@ -53,6 +57,7 @@ pub enum Action {
     RemoveContact(String),
     Disconnect,
     UsePublishBook(Link),
+    Restart,
 }
 
 pub struct Confirm {
@@ -123,6 +128,11 @@ pub struct App {
     pub scroll_to_today: bool,
     pub url_input: String,
     pub key_input: String,
+
+    /// When to look for a new version. `None` while looking, and when there's no need.
+    update_due: Option<Instant>,
+    /// The result of the last look, if any.
+    pub update: Option<update::Outcome>,
 }
 
 impl App {
@@ -170,6 +180,9 @@ impl App {
             scroll_to_today: true,
             url_input: String::new(),
             key_input: String::new(),
+            // Development builds would replace themselves with the release.
+            update_due: (!demo && !cfg!(debug_assertions)).then(Instant::now),
+            update: None,
         };
         if app.connected() && app.settings.data_sheet.is_some() {
             app.page = Page::Calendar;
@@ -325,6 +338,10 @@ impl App {
                 self.page = Page::Google;
             }
             Action::UsePublishBook(link) => self.use_publish_book(link),
+            Action::Restart => match update::relaunch() {
+                Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => self.alert = Some(format!("Couldn't restart. Close the app and open it again. ({e})")),
+            },
         }
     }
 
@@ -334,6 +351,23 @@ impl App {
         self.settings.unpublished = true;
         self.schedule_publish();
         self.save_settings();
+    }
+
+    /// Starts the version that was just installed.
+    pub fn restart(&mut self) {
+        if self.has_unsaved_edits() {
+            self.ask("You have edits that aren't saved. Restart and lose them?", "Restart", Action::Restart);
+        } else {
+            self.run(Action::Restart);
+        }
+    }
+
+    fn has_unsaved_edits(&self) -> bool {
+        self.employee_edit.is_some()
+            || self.pto_form.is_some()
+            || self.shift_form.is_some()
+            || self.paste.is_some()
+            || self.data.as_deref().is_some_and(|d| Drafts::from(d) != self.drafts)
     }
 
     // ── Results coming back ────────────────────────────────────────
@@ -443,6 +477,13 @@ impl App {
                     Err(e) => self.fail(e),
                 }
             }
+            Event::Update(outcome) => {
+                // Once one is installed there's nothing more to do until a restart.
+                if !matches!(outcome, update::Outcome::Installed(_)) {
+                    self.update_due = Some(Instant::now() + UPDATE_EVERY);
+                }
+                self.update = Some(outcome);
+            }
         }
     }
 
@@ -490,6 +531,15 @@ impl App {
                 // Mid-publish or mid-save: the event that ends it wakes us.
                 _ if self.publishing || self.busy() => {}
                 _ => self.publish(),
+            }
+        }
+        if let Some(due) = self.update_due {
+            match due.checked_duration_since(Instant::now()) {
+                Some(wait) if !wait.is_zero() => ctx.request_repaint_after(wait),
+                _ => {
+                    self.update_due = None;
+                    self.spawn(|_| Event::Update(update::run()));
+                }
             }
         }
         if let Some((_, until)) = &self.toast {

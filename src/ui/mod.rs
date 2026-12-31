@@ -13,6 +13,7 @@ use eframe::egui::{self, Align, Align2, Color32, Frame, Layout, Margin, RichText
 
 use crate::app::{App, Book, Page};
 use crate::model::*;
+use crate::update::{self, Outcome};
 use style::*;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -111,7 +112,47 @@ fn sidebar(app: &mut App, ui: &mut Ui) {
                     app.popup = None;
                 }
             }
+            ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                ui.add_space(10.0);
+                version(app, ui);
+            });
         });
+}
+
+/// The version, and a button when there's a new one. Laid out from the bottom up.
+fn version(app: &mut App, ui: &mut Ui) {
+    let text = RichText::new(format!("Version {}", update::VERSION)).size(11.0).color(hex("#a3b1cc"));
+    let label = ui.label(text);
+    match &app.update {
+        None => {}
+        Some(Outcome::Current) => {
+            label.on_hover_text("This is the latest version.");
+        }
+        Some(Outcome::Unknown(e)) => {
+            label.on_hover_text(format!("Couldn't check for a new version: {e}"));
+        }
+        Some(Outcome::Installed(new)) => {
+            let hint = format!("Version {new} is installed. It starts the next time you open the app.");
+            let idle = !app.busy() && !app.publishing && !app.connecting;
+            ui.add_space(6.0);
+            if ui
+                .add_enabled(idle, colored("Restart to update", GREEN, 12.0))
+                .on_hover_text(hint)
+                .clicked()
+            {
+                app.restart();
+            }
+        }
+        Some(Outcome::Failed(new, e)) => {
+            let hint = format!("Version {new} couldn't be installed, so download it yourself. {e}");
+            ui.add_space(6.0);
+            if small_button(ui, "Get the update", AMBER).on_hover_text(hint).clicked()
+                && let Err(e) = open::that_detached(update::RELEASES_PAGE)
+            {
+                app.alert = Some(format!("Couldn't open your browser: {e}"));
+            }
+        }
+    }
 }
 
 fn status_bar(app: &mut App, ui: &mut Ui) {
